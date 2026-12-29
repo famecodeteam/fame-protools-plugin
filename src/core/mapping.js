@@ -193,7 +193,34 @@
     return !!n && (n.kind === "dont" || n.label === "Don't" || n.label === "Don\u2019t");
   }
 
+  // ---------- "not on the Fame team list" ----------
+  //
+  // The review tool answers 401 for two different reasons and only the body
+  // says which. A session that ran out is cured by signing in again. An
+  // account that is real but not on the Fame team list is NOT - signing in
+  // again gets the same answer for ever - so the editor has to be told why,
+  // in the server's own words: { error: "<sentence>", code: "not_on_team_list" }.
+  var NOT_ON_TEAM_CODE = "not_on_team_list";
+  // Only shown if the server sent the code without a sentence. Same words as
+  // the review tool's own (lib/auth/team-member.ts there).
+  var NOT_ON_TEAM_MESSAGE =
+    "This account is not on the Fame team list. If you work with Fame, ask your manager to add you in the Team Portal.";
+
+  // The sentence to show when this answer is the team-list refusal, or ""
+  // for every other answer - so an ordinary 401 (expired session, empty
+  // body, a proxy's HTML error page) is handled exactly as it always was.
+  // Takes the body as raw text because it may be empty or not JSON at all.
+  function teamRefusal(status, bodyText) {
+    if (status !== 401) return "";
+    var j;
+    try { j = JSON.parse(String(bodyText == null ? "" : bodyText)); } catch (e) { return ""; }
+    if (!j || typeof j !== "object" || j.code !== NOT_ON_TEAM_CODE) return "";
+    var msg = typeof j.error === "string" ? j.error.trim() : "";
+    return msg || NOT_ON_TEAM_MESSAGE;
+  }
+
   return {
+    teamRefusal: teamRefusal, NOT_ON_TEAM_CODE: NOT_ON_TEAM_CODE, NOT_ON_TEAM_MESSAGE: NOT_ON_TEAM_MESSAGE,
     clientNotes: clientNotes, isDontNote: isDontNote,
     basename: basename, clipMentionsSpeaker: clipMentionsSpeaker, mapCandidate: mapCandidate,
     unmappedReason: unmappedReason, sameFile: sameFile,

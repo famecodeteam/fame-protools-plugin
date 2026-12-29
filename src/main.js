@@ -13,6 +13,7 @@ const fs = require("fs");
 const https = require("https");
 const { URL } = require("url");
 const { uninstallTargets, windowsUninstaller, KEPT } = require("./uninstall");
+const { downloadFile } = require("./download");
 const { ProToolsHands } = require("../hands/protools");
 const { CubaseHands } = require("../hands/cubase");
 const { assertHands } = require("../hands/interface");
@@ -176,18 +177,12 @@ ipcMain.handle("app:uploadFile", (ev, { filePath, sessionUri, mimeType }) => new
 
 // Fame Enhance: stream a finished enhanced WAV from review.fame.so to disk
 // (a long episode is hundreds of MB - never through the renderer). The
-// output path is always derived from a file the editor picked.
-ipcMain.handle("app:downloadFile", (ev, { url, token, outPath }) => new Promise((resolve) => {
-  if (!/^https:\/\/review\.fame\.so\//.test(String(url))) return resolve({ ok: false, error: "Refusing to download from " + url });
-  try { fs.mkdirSync(path.dirname(outPath), { recursive: true }); } catch (e) { return resolve({ ok: false, error: "Could not make " + path.dirname(outPath) }); }
-  https.get(url, { headers: { authorization: "Bearer " + token } }, (res) => {
-    if (res.statusCode !== 200) { res.resume(); return resolve({ ok: false, error: "Download failed (" + res.statusCode + ")" }); }
-    const out = fs.createWriteStream(outPath);
-    res.pipe(out);
-    out.on("finish", () => resolve({ ok: true, value: outPath }));
-    out.on("error", (e) => resolve({ ok: false, error: "Could not save: " + e.message }));
-  }).on("error", (e) => resolve({ ok: false, error: "Download failed: " + e.message }));
-}));
+// output path is always derived from a file the editor picked. The download
+// itself lives in download.js so it can be tested without Electron.
+ipcMain.handle("app:downloadFile", (ev, { url, token, outPath }) => {
+  if (!/^https:\/\/review\.fame\.so\//.test(String(url))) return { ok: false, error: "Refusing to download from " + url };
+  return downloadFile({ url, token, outPath }, https.get);
+});
 
 // ---------- uninstall ----------
 //

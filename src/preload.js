@@ -29,7 +29,14 @@ contextBridge.exposeInMainWorld("fame", {
   openExternal: (url) => ipcRenderer.invoke("app:openExternal", url),
   showInFolder: (p) => ipcRenderer.invoke("app:showInFolder", p),
   uploadFile: (args) => unwrap(ipcRenderer.invoke("app:uploadFile", args)),
-  downloadFile: (args) => unwrap(ipcRenderer.invoke("app:downloadFile", args)),
+  // "This account is not on the Fame team list" comes back as a VALUE
+  // ({ refused, error }), not a thrown Error: only an Error's message
+  // crosses this bridge, so a thrown one could not say why it failed and
+  // the panel would show it as an ordinary failed download. Every other
+  // failure still throws, as before.
+  downloadFile: (args) => ipcRenderer.invoke("app:downloadFile", args).then((r) => (
+    r && r.ok === false && r.code ? { refused: r.code, error: r.error } : unwrap(Promise.resolve(r))
+  )),
   installUpdate: () => ipcRenderer.invoke("app:installUpdate"),
   latestVersion: (url) => ipcRenderer.invoke("app:latestVersion", url),
   uninstallPlan: () => ipcRenderer.invoke("app:uninstallPlan"),

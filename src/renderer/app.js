@@ -39,7 +39,15 @@ var hands = window.fame.hands;
 
 function $(id) { return document.getElementById(id); }
 
+// Set while the sign-in view is showing "not on the Fame team list" (see
+// refuseNotOnTeam). Until the editor presses Sign in again, nothing else may
+// write over that sentence: calls that were already on their way finish
+// late, each with its own "X failed" line, and one of those would leave the
+// editor on the sign-in view with no idea why they are there.
+var teamRefusalShown = "";
+
 function setStatus(msg, kind, spinning) {
+  if (teamRefusalShown && msg !== teamRefusalShown) return;
   var el = $("status");
   el.innerHTML = "";
   if (spinning) {
@@ -60,7 +68,52 @@ function apiFetch(path, opts) {
       headers["content-type"] = "application/json";
     }
     return fetch(API + path, { method: opts.method || "GET", headers: headers, body: opts.body });
-  });
+  }).then(checkTeamRefusal);
+}
+
+// ---------- "not on the Fame team list" ----------
+//
+// The review tool only lets Fame team members use the plugin. A real login
+// that is not on the team list gets a 401 whose body carries code
+// "not_on_team_list" and a sentence saying what to do. This used to be
+// shown as "Session expired - sign in again.", which sent the editor round
+// in circles: signing in again works, and the very next call is refused
+// again. So EVERY call to the review tool passes through here (apiFetch
+// above; the one download the main process makes reports back the same
+// way), and a refusal is dealt with once, in one place.
+//
+// Any other 401 - a session that really ran out, an empty body, a body that
+// is not JSON - is handed back untouched, so each caller does exactly what
+// it did before.
+function checkTeamRefusal(r) {
+  if (r.status !== 401) return r;
+  // Read a copy, so the caller can still read the answer itself.
+  var body;
+  try { body = r.clone().text(); } catch (e) { return r; }
+  return body.then(function (text) { return FameCore.teamRefusal(401, text); }, function () { return ""; })
+    .then(function (sentence) {
+      if (!sentence) return r;
+      throw refuseNotOnTeam(sentence);
+    });
+}
+
+// Put the editor back on the sign-in view with the server's sentence, and
+// keep nothing of the refused sign-in: the stored token is dropped (it would
+// only be refused again on the next launch) and the loaded episode is
+// cleared, as the Sign out button does. Nothing here signs in again or
+// repeats the call - the answer will not change until a manager adds the
+// account in the Team Portal. Returns the Error for the caller to throw, so
+// the call that was refused stops there. Safe to run more than once: several
+// calls can be refused at the same moment.
+function refuseNotOnTeam(sentence) {
+  var msg = sentence || FameCore.NOT_ON_TEAM_MESSAGE;
+  teamRefusalShown = "";
+  signOutToLogin();
+  setStatus(msg, "error");
+  teamRefusalShown = msg;
+  var err = new Error(msg);
+  err.notOnTeam = true;
+  return err;
 }
 
 // Usage ping - fire and forget; a telemetry failure never surfaces.
@@ -436,6 +489,8 @@ function loadEpisode() {
   var mySeq = ++loadSeq;
   setStatus("Loading comments…", "", true);
   apiFetch("/comments?slug=" + encodeURIComponent(slug)).then(function (r) {
+    // A 401 that gets this far is the ordinary kind - the session ran out.
+    // The "not on the Fame team list" 401 never reaches here (apiFetch).
     if (r.status === 401) throw new Error("signed-out");
     if (r.status === 404) throw new Error("Episode not found - check the link.");
     if (!r.ok) throw new Error("Load failed (" + r.status + ")");
@@ -2540,6 +2595,8 @@ function showView(which) {
 }
 
 $("btn-signin").onclick = function () {
+  // A new attempt: the "not on the Fame team list" line may be replaced now.
+  teamRefusalShown = "";
   var email = $("email").value.trim();
   var pw = $("password").value;
   if (!email || !pw) { setStatus("Enter your email and password.", "error"); return; }
@@ -2549,11 +2606,22 @@ $("btn-signin").onclick = function () {
     $("password").value = "";
     setStatus("", "");
     showView("main");
+    // Ask the review tool one small question straight away. A correct
+    // password only proves the login exists - whether the account is on the
+    // Fame team list is the review tool's call, and an editor with no
+    // recent episode would otherwise not hear "not on the list" until their
+    // first Load. An empty search costs the server nothing beyond that
+    // check. apiFetch deals with a refusal itself; any other answer is
+    // ignored, and this is asked once - never repeated.
+    apiFetch("/episodes?q=").catch(function () {});
   }).catch(function (e) { setStatus(e.message, "error"); });
 };
 $("password").addEventListener("keydown", function (e) { if (e.key === "Enter") $("btn-signin").onclick(); });
 
-$("btn-signout").onclick = function () {
+// What the Sign out button does. Also used when the review tool says the
+// account is not on the Fame team list (refuseNotOnTeam), so that leaves
+// the app in exactly the same clean state as signing out by hand.
+function signOutToLogin() {
   clearSession();
   currentData = null;
   $("comments").innerHTML = "";
@@ -2566,7 +2634,8 @@ $("btn-signout").onclick = function () {
   $("hook").className = "hidden";
   resetCleanup();
   showView("login");
-};
+}
+$("btn-signout").onclick = function () { signOutToLogin(); };
 
 $("btn-load").onclick = loadEpisode;
 $("slug").addEventListener("keydown", function (e) { if (e.key === "Enter") loadEpisode(); });
@@ -2767,6 +2836,11 @@ function pollEnhanceJob(job) {
           return window.fame.downloadFile({ url: API + "/enhance?id=" + encodeURIComponent(job.id) + "&file=1", token: token, outPath: outPath });
         });
       }).then(function (p) {
+        // The main process makes this one call itself, so it reports a
+        // team-list refusal back as a value (see preload.js).
+        if (p && p.refused === FameCore.NOT_ON_TEAM_CODE) throw refuseNotOnTeam(p.error);
+        return p;
+      }).then(function (p) {
         job.out = p;
         logChange("Fame Enhance (" + enhanceLabel(job) + ") on " + job.name);
         if (job.previewSec) return enhanceSet(job, "done", "Preview ready - compare Original and Enhanced below. Happy? Try another start point, or untick Quick preview and run it on the whole file.");
@@ -2783,6 +2857,9 @@ function pollEnhanceJob(job) {
       });
     }).catch(function (e) {
       if (job.stage === "downloading") return enhanceSet(job, "error", "Stopped: " + e.message);
+      // Not on the Fame team list: asking again every few seconds would get
+      // the same refusal for ever, so this job stops here.
+      if (e && e.notOnTeam) return enhanceSet(job, "error", "Stopped: " + e.message);
       pollEnhanceJob(job);
     });
   }, ENH.pollMs);
