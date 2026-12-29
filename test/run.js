@@ -510,6 +510,7 @@ async function main() {
   });
 
   await require("./cubase-cases")(check, OUT, fixture);
+  await require("./renderer-cases")(check, OUT, fixture);
 
   console.log("\n" + passed + " passed, " + failed + " failed");
   process.exit(failed ? 1 : 0);
